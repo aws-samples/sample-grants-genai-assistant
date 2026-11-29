@@ -1365,6 +1365,8 @@ openSearchStack.documentBucket.addEventNotification(
 // Configure Knowledge Base Search Lambda
 backend.kbSearch.addEnvironment('KNOWLEDGE_BASE_ID', openSearchStack.knowledgeBase.attrKnowledgeBaseId);
 backend.kbSearch.addEnvironment('DOCUMENT_TABLE', backend.data.resources.tables["DocumentMetadata"].tableName);
+// Required to scope Bedrock retrieval to the caller's own s3://<bucket>/user-<sub>/ prefix
+backend.kbSearch.addEnvironment('DOCUMENT_BUCKET', openSearchStack.documentBucket.bucketName);
 
 // SECURITY FIX: IAM5 - Replace grantReadData with explicit scoped permissions
 // DocumentMetadata table - has 2 GSIs: listDocumentsByStatus, listDocumentsByDate (read-only)

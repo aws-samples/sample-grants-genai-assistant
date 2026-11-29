@@ -26,6 +26,9 @@ dynamodb = boto3.resource('dynamodb')
 # Environment variables - All required, no fallbacks
 KNOWLEDGE_BASE_ID = os.environ['KNOWLEDGE_BASE_ID']
 DOCUMENT_TABLE = os.environ['DOCUMENT_TABLE']
+# Bucket the Knowledge Base ingests from. Required: the caller-scoped retrieval
+# filter below cannot be built without it, and search must never run unscoped.
+DOCUMENT_BUCKET = os.environ['DOCUMENT_BUCKET']
 
 # Search configuration
 DEFAULT_LIMIT = 10
@@ -76,10 +79,14 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         if not KNOWLEDGE_BASE_ID:
             raise Exception("Knowledge Base not configured")
         
-        # Extract user identity from Cognito authorizer (optional for shared KB)
+        # Extract user identity from Cognito authorizer. REQUIRED: both the Bedrock
+        # retrieval filter and the per-result ownership assertion are scoped to the
+        # caller's own documents, and neither can be scoped without the caller's sub.
         user_id, user_email = extract_user_identity(event)
+        if not user_id:
+            raise Exception("Unauthorized: caller identity is required for search")
         
-        print(f"Processing search request for user: {user_id or 'anonymous'} ({user_email or 'N/A'})")
+        print(f"Processing search request for user: {user_id} ({user_email or 'N/A'})")
         
         # Parse input arguments
         arguments = event.get('arguments', {})
@@ -103,30 +110,27 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         print(f"Search query: '{query}', limit: {limit}, offset: {offset}")
         print(f"Filters: {json.dumps(filters)}")
         
-        # Perform semantic search using Bedrock Knowledge Base
-        # NOTE: We don't filter by userId in Bedrock because documents may not have userId metadata
-        # Instead, we filter by userId during DynamoDB enrichment (line 147)
+        # Perform semantic search using Bedrock Knowledge Base, scoped to the
+        # caller's own S3 prefix so another user's chunks are never retrieved.
+        caller_filter = build_caller_source_uri_filter(user_id)
         try:
             # Fetch more results to account for DynamoDB filtering
             fetch_limit = (limit + offset) * 2
-            print(f"Searching Bedrock KB without userId filter (will filter in DynamoDB enrichment)")
+            print(f"Searching Bedrock KB scoped to caller prefix: {caller_filter['startsWith']['value']}")
             search_results = perform_semantic_search(
                 query=query,
-                metadata_filter=None,  # No userId filter - filter in DynamoDB instead
+                metadata_filter=caller_filter,
                 limit=fetch_limit
             )
         except Exception as e:
             print(f"Error performing semantic search: {str(e)}")
             raise Exception(f"Search failed: {str(e)}")
         
-        # Enrich results with document metadata from DynamoDB
-        # This also filters to only user's documents (user isolation)
-        try:
-            enriched_results = enrich_search_results(search_results, user_id)
-        except Exception as e:
-            print(f"Error enriching search results: {str(e)}")
-            # Continue with unenriched results
-            enriched_results = search_results
+        # Enrich results with document metadata from DynamoDB. This also asserts
+        # per-result ownership and drops anything the caller does not own. An error
+        # here must propagate: there is deliberately no fallback to the unasserted
+        # search results, because that would return other users' content.
+        enriched_results = enrich_search_results(search_results, user_id)
         
         # Apply additional DynamoDB-based filtering (agency, category, etc.)
         filtered_results = apply_dynamodb_filters(enriched_results, filters)
@@ -246,11 +250,47 @@ def extract_user_identity(event: Dict[str, Any]) -> tuple[Optional[str], Optiona
     return None, None
 
 
+def build_caller_source_uri_filter(user_id: str) -> Dict[str, Any]:
+    """
+    Build the Bedrock retrieval filter that scopes retrieval to the calling user
+    
+    The Knowledge Base ingests objects under
+    s3://<DOCUMENT_BUCKET>/user-<userId>/<documentId>/..., and Bedrock exposes that
+    path through the built-in 'x-amz-bedrock-kb-source-uri' metadata key. A
+    startsWith match on the caller's own prefix keeps another user's chunks out of
+    the retrieval response entirely, rather than relying on post-filtering.
+    
+    Args:
+        user_id: Cognito sub of the calling user
+    
+    Returns:
+        Metadata filter dict for the Bedrock Retrieve API
+    
+    Raises:
+        Exception: if the caller identity or the document bucket is unknown, so
+            that retrieval can never silently fall back to an unscoped search
+    """
+    if not user_id:
+        raise Exception("Cannot scope search: caller identity is required")
+    
+    if not DOCUMENT_BUCKET:
+        raise Exception("Cannot scope search: DOCUMENT_BUCKET is not configured")
+    
+    return {
+        'startsWith': {
+            'key': 'x-amz-bedrock-kb-source-uri',
+            'value': f"s3://{DOCUMENT_BUCKET}/user-{user_id}/"
+        }
+    }
+
+
 def build_metadata_filter(filters: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Build metadata filter for Bedrock Knowledge Base search
+    Build an attribute metadata filter for Bedrock Knowledge Base search
     
-    Applies filters for shared knowledge base (no user isolation)
+    Covers the user-supplied attribute filters only. User isolation is NOT handled
+    here - it comes from build_caller_source_uri_filter(), which lambda_handler
+    always applies, and from the ownership assertion in enrich_search_results().
     
     Args:
         filters: Filters (category, agency, dateRange, etc.)
@@ -258,7 +298,7 @@ def build_metadata_filter(filters: Dict[str, Any]) -> Dict[str, Any]:
     Returns:
         Metadata filter dict for Bedrock API
     """
-    # Start with empty filter conditions (shared KB - no user isolation)
+    # Start with empty filter conditions (caller scoping is applied separately)
     filter_conditions = []
     
     # Add category filter if provided
@@ -502,6 +542,35 @@ def truncate_excerpt(text: str, max_length: int = 500) -> str:
     return truncated + '...'
 
 
+def is_owned_by_caller(
+    item: Optional[Dict[str, Any]],
+    user_id: str
+) -> bool:
+    """
+    Ownership invariant for a single search result
+    
+    A result may only be returned to the caller when DynamoDB holds a
+    DocumentMetadata record keyed by (caller userId, documentId) AND that record's
+    userId equals the caller. DocumentMetadata is keyed on ['userId', 'documentId']
+    (amplify/data/resource.ts), so a get_item miss already means "not the caller's
+    document". The explicit userId comparison states the invariant locally so it
+    still holds if that lookup is ever changed to a Query, a Scan or a GSI read,
+    where a miss would no longer prove ownership.
+    
+    Args:
+        item: DocumentMetadata record returned by the per-caller lookup, or None
+        user_id: Cognito sub of the calling user
+    
+    Returns:
+        True only when ownership is positively established. Every uncertain case
+        returns False so the result is dropped.
+    """
+    if not item or not user_id:
+        return False
+    
+    return item.get('userId') == user_id
+
+
 def enrich_search_results(
     results: List[Dict[str, Any]],
     user_id: str
@@ -509,14 +578,17 @@ def enrich_search_results(
     """
     Enrich search results with document metadata from DynamoDB
     
-    This function also filters results to only include documents owned by the user.
+    Fails closed: a result is returned only if is_owned_by_caller() confirms the
+    caller owns it. Lookup misses and DynamoDB errors drop the result rather than
+    returning unverified content.
     
     Args:
         results: Search results from Bedrock Knowledge Base
         user_id: User ID for authorization and filtering
     
     Returns:
-        Enriched results with filename and other metadata (filtered to user's documents only)
+        Enriched results with filename and other metadata (only the caller's own
+        documents)
     """
     if not results:
         return []
@@ -532,54 +604,58 @@ def enrich_search_results(
         document_id = result.get('documentId')
         
         if not document_id or document_id == 'unknown':
-            # Skip results without valid document ID
+            # No document ID means ownership cannot be established - drop it
+            print("🚫 Dropping result with no usable documentId")
             continue
         
         try:
-            # Fetch document metadata from DynamoDB
-            # This also acts as a filter - only documents owned by this user will be found
+            # Fetch document metadata from the caller's own partition
             response = table.get_item(
                 Key={
                     'userId': user_id,
                     'documentId': document_id
                 }
             )
-            
-            item = response.get('Item')
-            if item:
-                # Add filename and other metadata to result
-                result['filename'] = item.get('filename', 'Unknown')
-                result['contentType'] = item.get('contentType')
-                result['fileSize'] = item.get('fileSize')
-                result['uploadDate'] = item.get('uploadDate')
-                result['category'] = item.get('category')
-                result['agency'] = item.get('agency')  # Add agency for filtering
-                
-                # Update metadata dict
-                if 'metadata' not in result:
-                    result['metadata'] = {}
-                
-                result['metadata'].update({
-                    'filename': item.get('filename'),
-                    'category': item.get('category'),
-                    'uploadDate': item.get('uploadDate'),
-                    'contentType': item.get('contentType'),
-                    'agency': item.get('agency')  # Add agency to metadata
-                })
-            else:
-                # Document not found in DynamoDB (shouldn't happen)
-                print(f"Warning: Document {document_id} not found in DynamoDB")
-                result['filename'] = 'Unknown'
-            
-            enriched_results.append(result)
-            
         except ClientError as e:
             error_code = e.response.get('Error', {}).get('Code')
             error_message = e.response.get('Error', {}).get('Message')
             print(f"DynamoDB error [{error_code}]: {error_message}")
-            # Continue with unenriched result
-            result['filename'] = 'Unknown'
-            enriched_results.append(result)
+            # Fail closed: ownership is unverified, so the result is dropped
+            print(f"🚫 Dropping result for document {document_id}: ownership lookup failed")
+            continue
+        
+        item = response.get('Item')
+        
+        # OWNERSHIP GATE - do not move, weaken or bypass.
+        # No statement below this point may run, and no result may be appended,
+        # for a document whose ownership by the caller is not positively
+        # established. Dropping (not masking) is the only safe outcome: masking
+        # the filename still returns the chunk body and metadata.
+        if not is_owned_by_caller(item, user_id):
+            print(f"🚫 Dropping result for document {document_id}: not owned by caller")
+            continue
+        
+        # Add filename and other metadata to result
+        result['filename'] = item.get('filename')
+        result['contentType'] = item.get('contentType')
+        result['fileSize'] = item.get('fileSize')
+        result['uploadDate'] = item.get('uploadDate')
+        result['category'] = item.get('category')
+        result['agency'] = item.get('agency')  # Add agency for filtering
+        
+        # Update metadata dict
+        if 'metadata' not in result:
+            result['metadata'] = {}
+        
+        result['metadata'].update({
+            'filename': item.get('filename'),
+            'category': item.get('category'),
+            'uploadDate': item.get('uploadDate'),
+            'contentType': item.get('contentType'),
+            'agency': item.get('agency')  # Add agency to metadata
+        })
+        
+        enriched_results.append(result)
     
     return enriched_results
 

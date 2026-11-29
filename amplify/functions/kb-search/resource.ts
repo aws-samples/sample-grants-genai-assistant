@@ -42,6 +42,7 @@ export const kbSearch = defineFunction(
         // These will be set by the backend configuration
         // KNOWLEDGE_BASE_ID: provided by knowledge-base-stack
         // DOCUMENT_TABLE: provided by data resource
+        // DOCUMENT_BUCKET: provided by knowledge-base-stack (caller-prefix retrieval filter)
       }
     });
 
