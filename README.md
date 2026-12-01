@@ -3,6 +3,40 @@
 
 # **Note**: This is sample code for non-production usage. You should work with your security and legal teams to meet your organizational security, regulatory, and compliance requirements before deployment.
 
+> ## ⚠️ Security notice — redeploy required if you deployed before `v1.1.0`
+>
+> A second access control issue has been fixed in **`v1.1.0`**. If you deployed this
+> sample from any commit before that, **your instance is affected and you should
+> redeploy.** Redeploying is the only way a running instance picks up the fix.
+>
+> **What was wrong.** Knowledge base document search returned other users' private
+> documents. The knowledge base is shared across all users of a deployment and
+> `searchDocuments` retrieved across all of it; the ownership check that was meant to
+> filter the results did not drop the results belonging to someone else. In an affected
+> deployment, a user running an ordinary search could receive excerpts of **other
+> users' uploaded documents** — up to roughly 500 characters of document text per
+> result — along with the owning user's document identifier and the S3 path the
+> document was read from. The filename was reported as `Unknown`, which made a response
+> look filtered when it was not.
+>
+> **Who is affected.** Only deployments holding documents for more than one person are
+> meaningfully exposed. A single-user or demo deployment has nothing to disclose. There
+> is no AWS-operated instance of this application, so this affects self-deployed
+> instances only.
+>
+> **How to fix it.** Redeploy from `main` or from the `v1.1.0` tag — see
+> [Updating the Stack](install_docs/maintenance/UPDATING.md). This has to be a full
+> deployment: the fix adds a new environment variable to the `kb-search` function, so
+> updating that function's code on its own does not apply it. Run the deploy script and
+> let the CDK diff set the variable. No data migration is required and a user's own
+> documents remain searchable.
+>
+> Document search now returns no results, rather than unfiltered results, if the
+> document metadata lookup fails. That is intentional — it fails closed.
+>
+> `v1.1.0` also contains the `v1.0.0` fix described below. The notice below still
+> applies to anyone whose deployment predates `v1.0.0`.
+
 > ## ⚠️ Security notice — redeploy required if you deployed before `v1.0.0`
 >
 > An access control issue has been fixed in **`v1.0.0`** (commit `c968487`). If you
