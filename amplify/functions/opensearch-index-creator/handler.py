@@ -112,6 +112,12 @@ def create_index(properties):
         }
     }
     
+    # Single source of truth for the vector field and its dimension: read them back
+    # out of the mapping we are about to create, so the search probe below cannot
+    # drift from the index.
+    vector_field = 'bedrock-knowledge-base-default-vector'
+    vector_dimension = index_body['mappings']['properties'][vector_field]['dimension']
+    
     # Create index
     url = f"{collection_endpoint}/{index_name}"
     
@@ -147,6 +153,8 @@ def create_index(properties):
     # nosemgrep: arbitrary-sleep - Intentional: OpenSearch index needs time to propagate, especially in EU regions
     time.sleep(initial_wait)
     
+    index_ready = False
+    
     for attempt in range(max_retries):
         try:
             # First verify index exists
@@ -176,12 +184,8 @@ def create_index(properties):
                         properties = mappings_data[index_name].get('mappings', {}).get('properties', {})
                         if 'bedrock-knowledge-base-default-vector' in properties:
                             print(f"✅ Index fully ready with vector mappings (attempt {attempt + 1})")
-                            # Extra wait to ensure OpenSearch has fully committed the index
-                            print("⏳ Final 15-second wait to ensure full propagation...")
-                            # nosemgrep: arbitrary-sleep - Intentional: Final wait to ensure OpenSearch index is fully committed
-                            time.sleep(15)
-                            print("✅ Index verification complete!")
-                            return True
+                            index_ready = True
+                            break
                         else:
                             print(f"⏳ Index exists but vector field not in mappings yet (attempt {attempt + 1}/{max_retries})")
                     else:
@@ -199,4 +203,109 @@ def create_index(properties):
             # nosemgrep: arbitrary-sleep - Intentional: Retry interval for OpenSearch index verification polling
             time.sleep(3)  # Wait 3 seconds between retries
     
-    raise Exception(f"Index created but not fully ready after {max_retries * 3 + initial_wait} seconds")
+    if not index_ready:
+        raise Exception(f"Index created but not fully ready after {max_retries * 3 + initial_wait} seconds")
+    
+    # Extra wait to ensure OpenSearch has fully committed the index
+    print("⏳ Final 15-second wait to ensure full propagation...")
+    # nosemgrep: arbitrary-sleep - Intentional: Final wait to ensure OpenSearch index is fully committed
+    time.sleep(15)
+    
+    # CRITICAL: everything above only exercises the indexing and control paths.
+    # Wake and verify the SEARCH path too, before the custom resource reports
+    # success. Deliberately outside the verification loop above, whose broad
+    # exception handler would otherwise swallow a warm-up failure and retry it.
+    warm_search_path(url, awsauth, vector_field, vector_dimension)
+    
+    print("✅ Index verification complete!")
+    return True
+
+def warm_search_path(url, awsauth, vector_field, vector_dimension,
+                     max_wait_seconds=300, interval_seconds=5):
+    """Wake and verify the collection's SEARCH component against the index.
+    
+    NextGen OpenSearch Serverless wakes its search and indexing workers
+    independently, and each stays at 0 OCU until it receives its own traffic;
+    the first request to a component waits 10-30 seconds while capacity is
+    restored. Index creation and mapping verification above only touch the
+    indexing/control path, so the search workers are still cold when Bedrock
+    validates the knowledge base storage configuration a few seconds later.
+    Bedrock gives up inside that window and returns a bare
+    "The knowledge base storage configuration provided is invalid".
+    
+    Paying the search wake-up here moves it onto this Lambda's 15-minute clock
+    and proves the search path answers before CloudFormation proceeds.
+    """
+    
+    import time
+    
+    count_url = f"{url}/_count"
+    search_url = f"{url}/_search"
+    
+    # k-NN probe against the field this handler just mapped. Zero vector of the
+    # mapped dimension: the result is irrelevant, a 200 is the signal.
+    probe_body = {
+        "size": 1,
+        "query": {
+            "knn": {
+                vector_field: {
+                    "vector": [0.0] * vector_dimension,
+                    "k": 1
+                }
+            }
+        }
+    }
+    
+    print(f"🔥 Warming search path (budget {max_wait_seconds}s, probe dimension {vector_dimension})...")
+    
+    started = time.time()
+    attempt = 0
+    last_status = 'no response'
+    
+    while True:
+        attempt += 1
+        
+        for label, method, probe_url, kwargs in (
+            ('_count', requests.get, count_url, {}),
+            ('_search', requests.post, search_url, {'json': probe_body})
+        ):
+            request_started = time.time()
+            try:
+                response = method(
+                    probe_url,
+                    auth=awsauth,
+                    headers={'Content-Type': 'application/json'},
+                    timeout=60,
+                    **kwargs
+                )
+                request_elapsed = time.time() - request_started
+                last_status = f"{label} {response.status_code}"
+                print(f"🔎 {label} attempt {attempt}: status {response.status_code} in {request_elapsed:.1f}s")
+                if response.status_code == 200:
+                    print(f"🔎 {label} body: {response.text}")
+                    print(f"✅ Search path live via {label} after {time.time() - started:.1f}s "
+                          f"total ({attempt} attempt(s))")
+                    return True
+                print(f"🔎 {label} body: {response.text}")
+            except requests.exceptions.Timeout:
+                request_elapsed = time.time() - request_started
+                last_status = f"{label} timeout"
+                print(f"⏳ {label} attempt {attempt}: timeout after {request_elapsed:.1f}s")
+            except Exception as e:
+                request_elapsed = time.time() - request_started
+                last_status = f"{label} error: {e}"
+                print(f"⏳ {label} attempt {attempt}: failed after {request_elapsed:.1f}s - {e}")
+        
+        elapsed = time.time() - started
+        if elapsed + interval_seconds >= max_wait_seconds:
+            raise Exception(
+                f"Search path warm-up failed: no HTTP 200 from {count_url} or {search_url} "
+                f"after {attempt} attempt(s) over {elapsed:.1f}s (budget {max_wait_seconds}s); "
+                f"last response was {last_status}. The collection's search component never "
+                f"became queryable, so the Bedrock knowledge base would be validated against a "
+                f"cold search path. Failing the custom resource rather than reporting success."
+            )
+        
+        print(f"⏳ Search path not live yet after {elapsed:.1f}s - retrying in {interval_seconds}s")
+        # nosemgrep: arbitrary-sleep - Intentional: Retry interval while NextGen search capacity wakes from 0 OCU
+        time.sleep(interval_seconds)
