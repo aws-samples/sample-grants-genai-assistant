@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import ProposalsList from './ProposalsList';
 import PromptManager from '../Prompts/PromptManager';
+import ProposalPipelineView from './ProposalPipelineView';
 
 const ProposalsManager = () => {
   const [activeTab, setActiveTab] = useState('current');
@@ -40,12 +41,21 @@ const ProposalsManager = () => {
           icon={<img src="/create-prompt-icon.svg" alt="" style={{ width: '16px', height: '16px', objectFit: 'contain' }} />}
           label="Prompts"
         />
+        <TabButton
+          active={activeTab === 'pipeline'}
+          onClick={() => setActiveTab('pipeline')}
+          icon="🔀"
+          label="Pipeline"
+        />
       </div>
 
       {/* Tab Content */}
       <div>
         {activeTab === 'current' && <ProposalsList />}
         {activeTab === 'prompts' && <PromptManager />}
+        {/* Conditional render is what unmounts the view and stops its polling
+            interval and subscription when the user leaves the tab. */}
+        {activeTab === 'pipeline' && <ProposalPipelineView />}
       </div>
     </div>
   );

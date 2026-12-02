@@ -1,0 +1,428 @@
+/* Demo pipeline visualiser. All stage transitions are CSS class swaps plus
+   keyframes — nothing here is animated from JavaScript. */
+
+.pipeline-view {
+  padding: 20px;
+}
+
+.pipeline-controls {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.pipeline-run-label {
+  font-weight: 600;
+  color: #334155;
+  font-size: 0.95rem;
+  margin-right: 8px;
+}
+
+.pipeline-run-select {
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.9rem;
+  max-width: 620px;
+}
+
+.pipeline-poll-note {
+  font-family: 'Monaco', 'Courier New', monospace;
+  font-size: 0.8rem;
+  color: #64748b;
+}
+
+.pipeline-message {
+  padding: 16px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  color: #64748b;
+  font-size: 0.9rem;
+}
+
+.pipeline-message.is-error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.pipeline-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: flex-start;
+}
+
+/* ---- Flow ----
+   Two columns: the return connector on the left, the stage column on the
+   right. Boxes and arrows are pinned to column 2 so they auto-place down the
+   rows and leave column 1 free for the box-4 -> box-2 return arrow. */
+
+.pipeline-flow {
+  display: grid;
+  grid-template-columns: 54px minmax(260px, 340px);
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+.pipeline-box,
+.pipeline-arrow {
+  grid-column: 2;
+}
+
+.pipeline-box {
+  border: 2px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 10px 14px;
+  transition: background 0.3s ease, border-color 0.3s ease;
+}
+
+.pipeline-box-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.pipeline-box-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: #334155;
+}
+
+.pipeline-box-index {
+  font-family: 'Monaco', 'Courier New', monospace;
+  font-size: 0.75rem;
+  color: #94a3b8;
+}
+
+.pipeline-box-detail {
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.pipeline-box-duration {
+  margin-top: 4px;
+  font-family: 'Monaco', 'Courier New', monospace;
+  font-size: 0.75rem;
+  color: #059669;
+}
+
+.pipeline-box.is-pending {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  opacity: 0.75;
+}
+
+.pipeline-box.is-done {
+  border-color: #a7f3d0;
+  background: #f0fdf4;
+}
+
+.pipeline-box.is-done .pipeline-box-title {
+  color: #065f46;
+}
+
+.pipeline-box.is-active {
+  border-color: #3b82f6;
+  background: #eff6ff;
+  animation: pipelineBoxPulse 1.6s ease-in-out infinite;
+}
+
+.pipeline-box.is-active .pipeline-box-title {
+  color: #1e40af;
+}
+
+.pipeline-box.is-failed {
+  border-color: #ef4444;
+  background: #fef2f2;
+  animation: none;
+}
+
+.pipeline-box.is-failed .pipeline-box-title {
+  color: #991b1b;
+}
+
+@keyframes pipelineBoxPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.45);
+    border-color: #3b82f6;
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(59, 130, 246, 0);
+    border-color: #93c5fd;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0);
+    border-color: #3b82f6;
+  }
+}
+
+/* ---- Arrows ---- */
+
+.pipeline-arrow {
+  position: relative;
+  height: 26px;
+  justify-self: center;
+  width: 10px;
+  background: repeating-linear-gradient(
+    to bottom,
+    #cbd5e1 0,
+    #cbd5e1 5px,
+    transparent 5px,
+    transparent 10px
+  );
+  background-size: 2px 10px;
+  background-repeat: repeat-y;
+  background-position: center top;
+}
+
+.pipeline-arrow::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid #cbd5e1;
+}
+
+.pipeline-arrow.is-pending {
+  opacity: 0.6;
+}
+
+.pipeline-arrow.is-done {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    #10b981 0,
+    #10b981 5px,
+    transparent 5px,
+    transparent 10px
+  );
+}
+
+.pipeline-arrow.is-done::after {
+  border-top-color: #10b981;
+}
+
+.pipeline-arrow.is-active {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    #3b82f6 0,
+    #3b82f6 5px,
+    transparent 5px,
+    transparent 10px
+  );
+  animation: pipelineArrowFlow 0.7s linear infinite;
+}
+
+.pipeline-arrow.is-active::after {
+  border-top-color: #3b82f6;
+}
+
+.pipeline-arrow.is-failed {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    #ef4444 0,
+    #ef4444 5px,
+    transparent 5px,
+    transparent 10px
+  );
+}
+
+.pipeline-arrow.is-failed::after {
+  border-top-color: #ef4444;
+}
+
+@keyframes pipelineArrowFlow {
+  from {
+    background-position: center top;
+  }
+  to {
+    background-position: center 10px;
+  }
+}
+
+/* ---- Return arrow: section generation re-queries the knowledge base ---- */
+
+.pipeline-return-arrow {
+  grid-column: 1;
+  grid-row: 5 / 10;
+  position: relative;
+  justify-self: center;
+  width: 10px;
+  margin: 8px 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    #e2e8f0 0,
+    #e2e8f0 5px,
+    transparent 5px,
+    transparent 10px
+  );
+  background-size: 2px 10px;
+  background-repeat: repeat-y;
+  background-position: center top;
+  opacity: 0.5;
+}
+
+.pipeline-return-arrow::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translateX(-50%);
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 6px solid #e2e8f0;
+}
+
+.pipeline-return-arrow.is-active {
+  opacity: 1;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    #8b5cf6 0,
+    #8b5cf6 5px,
+    transparent 5px,
+    transparent 10px
+  );
+  animation: pipelineReturnFlow 0.7s linear infinite;
+}
+
+.pipeline-return-arrow.is-active::after {
+  border-bottom-color: #8b5cf6;
+}
+
+.pipeline-return-label {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(-90deg);
+  white-space: nowrap;
+  font-size: 0.7rem;
+  color: #64748b;
+  background: #ffffff;
+  padding: 2px 4px;
+}
+
+.pipeline-return-arrow.is-active .pipeline-return-label {
+  color: #6d28d9;
+}
+
+@keyframes pipelineReturnFlow {
+  from {
+    background-position: center 10px;
+  }
+  to {
+    background-position: center top;
+  }
+}
+
+/* ---- Metrics panels ---- */
+
+.pipeline-panels {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  flex: 1 1 320px;
+  min-width: 280px;
+}
+
+.pipeline-panel {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.pipeline-panel-title {
+  font-weight: 600;
+  color: #334155;
+  font-size: 0.95rem;
+  margin-bottom: 12px;
+}
+
+.pipeline-panel-subtitle {
+  font-weight: 600;
+  color: #475569;
+  font-size: 0.85rem;
+  margin: 12px 0 6px 0;
+}
+
+.pipeline-metric {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 3px 0;
+  font-size: 0.85rem;
+}
+
+.pipeline-metric-label {
+  color: #64748b;
+}
+
+.pipeline-metric-value {
+  font-family: 'Monaco', 'Courier New', monospace;
+  color: #334155;
+  text-align: right;
+  word-break: break-word;
+}
+
+.pipeline-progress-bar {
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 4px;
+  overflow: hidden;
+  margin: 8px 0 12px 0;
+}
+
+.pipeline-progress-fill {
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #3b82f6, #1d4ed8);
+  transition: width 0.4s ease;
+}
+
+.pipeline-progress-fill.is-done {
+  background: linear-gradient(90deg, #10b981, #059669);
+}
+
+.pipeline-progress-fill.is-failed {
+  background: linear-gradient(90deg, #ef4444, #dc2626);
+}
+
+.pipeline-error-text {
+  margin-top: 8px;
+  padding: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  color: #991b1b;
+  font-size: 0.8rem;
+  word-break: break-word;
+}
+
+.pipeline-section-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pipeline-section-chip {
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: #e0e7ff;
+  color: #3730a3;
+  font-size: 0.75rem;
+}
