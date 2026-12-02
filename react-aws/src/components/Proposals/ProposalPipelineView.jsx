@@ -124,8 +124,22 @@ const formatDuration = (ms) => {
   return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
 };
 
+// Three significant figures, not fixed decimals, so scores that differ only
+// below the second decimal stay distinguishable.
+//
+// This was .toFixed(2), which rendered the live run's three real guardrail
+// grounding scores — 0.07542225837061137, 0.08138706654170572 and
+// 0.08153265629367372 — as three identical "0.08"s. Distinct measurements
+// displayed as one repeated number read as a hardcoded constant, which is
+// exactly what this view must never do. Significant figures hold at either
+// magnitude: 0.0754 stays separable and 0.840 still reads 0.84.
+//
+// Number(...) drops the trailing zeros toPrecision pads with, so 1 renders as
+// "1" rather than "1.00" and 0.77 as "0.77" rather than "0.770".
 const formatScore = (value) =>
-  typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : String(value);
+  typeof value === 'number' && Number.isFinite(value)
+    ? String(Number(value.toPrecision(3)))
+    : String(value);
 
 const formatBytes = (bytes) => {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return String(bytes);
